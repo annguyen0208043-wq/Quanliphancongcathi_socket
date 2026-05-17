@@ -7,6 +7,7 @@ import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
+import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -21,8 +22,22 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Base64;
 
 public class PhanCongManager {
+
+    // Class để chứa dữ liệu Excel (byte array) và tên file
+    public static class ExcelFileData {
+        public String fileName;
+        public byte[] excelData;
+        public String base64Data;
+        
+        public ExcelFileData(String fileName, byte[] excelData) {
+            this.fileName = fileName;
+            this.excelData = excelData;
+            this.base64Data = Base64.getEncoder().encodeToString(excelData);
+        }
+    }
 
     public static String phanCongVaXuatFile(int n, int m, int caThi) {
         Connection conn = DatabaseConfig.getConnection();
@@ -186,14 +201,22 @@ public class PhanCongManager {
                 }
             }
 
-            // Đổi tên file: Bỏ timestamp đi để tự động ghi đè file cũ của ca thi tương ứng
+            // Tạo dữ liệu Excel (không lưu file, chỉ trả về byte array)
             String fNamePC = "DANHSACH_PHANCONG_Ca" + caThi + ".XLSX";
             String fNameGS = "DANHSACH_GIAMSAT_Ca" + caThi + ".XLSX";
             
-            xuatExcelPhanCong(pcList, caThi, fNamePC);
-            xuatExcelGiamSat(gsList, caThi, fNameGS);
-
-            return "Phân công thành công cho " + n + " phòng và " + m + " cán bộ!" + warningMsg + "\nĐã xuất/ghi đè file:\n- " + fNamePC + "\n- " + fNameGS;
+            ExcelFileData excelPC = taoExcelPhanCong(pcList, caThi);
+            ExcelFileData excelGS = taoExcelGiamSat(gsList, caThi);
+            
+            // Trả về dữ liệu Excel dạng Base64 để Client lưu
+            String resultMsg = "Phân công thành công cho " + n + " phòng và " + m + " cán bộ!" + warningMsg;
+            String jsonResult = "{\"status\":\"success\",\"message\":\"" + resultMsg.replace("\"", "\\\"").replace("\n", "\\n") + "\"," +
+                    "\"files\":[" +
+                    "{\"fileName\":\"" + fNamePC + "\",\"base64\":\"" + excelPC.base64Data + "\"}," +
+                    "{\"fileName\":\"" + fNameGS + "\",\"base64\":\"" + excelGS.base64Data + "\"}" +
+                    "]}";
+            
+            return jsonResult;
 
         } catch (Exception e) {
             e.printStackTrace();
@@ -276,18 +299,18 @@ public class PhanCongManager {
         return style;
     }
 
-    private static void xuatExcelPhanCong(List<PhanCongData> pcList, int caThi, String fileName) throws Exception {
+    private static ExcelFileData taoExcelPhanCong(List<PhanCongData> pcList, int caThi) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (Workbook wb = new XSSFWorkbook()) {
-            final int ROWS_PER_SHEET = 24; // Max 24 người/sheet (12 phòng x 2 giám thị)
-            int totalSheets = (pcList.size() * 2 + ROWS_PER_SHEET - 1) / ROWS_PER_SHEET; // Làm tròn lên
+            final int ROWS_PER_SHEET = 24;
+            int totalSheets = (pcList.size() * 2 + ROWS_PER_SHEET - 1) / ROWS_PER_SHEET;
             
             for (int sheetIdx = 0; sheetIdx < totalSheets; sheetIdx++) {
                 Sheet sheet = wb.createSheet("PhanCong_" + (sheetIdx + 1));
                 
-                // Xác định phạm vi phòng cho sheet này
                 int startIdx = (sheetIdx * ROWS_PER_SHEET) / 2;
                 int endIdx = Math.min(startIdx + (ROWS_PER_SHEET / 2), pcList.size());
-                if (sheetIdx == totalSheets - 1) endIdx = pcList.size(); // Sheet cuối
+                if (sheetIdx == totalSheets - 1) endIdx = pcList.size();
                 
                 String title = "DANH SÁCH PHÂN CÔNG CA THI " + String.format("%02d", caThi) + 
                                " (Trang " + (sheetIdx + 1) + "/" + totalSheets + ")";
@@ -369,21 +392,21 @@ public class PhanCongManager {
                 sheet.setColumnWidth(5, 3000);
             }
 
-            try (FileOutputStream fos = new FileOutputStream(fileName)) {
-                wb.write(fos);
-            }
+            wb.write(baos);
         }
+        
+        return new ExcelFileData("DANHSACH_PHANCONG_Ca" + caThi + ".XLSX", baos.toByteArray());
     }
 
-    private static void xuatExcelGiamSat(List<GiamSatData> gsList, int caThi, String fileName) throws Exception {
+    private static ExcelFileData taoExcelGiamSat(List<GiamSatData> gsList, int caThi) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
         try (Workbook wb = new XSSFWorkbook()) {
-            final int ROWS_PER_SHEET = 24; // Max 24 người/sheet
-            int totalSheets = (gsList.size() + ROWS_PER_SHEET - 1) / ROWS_PER_SHEET; // Làm tròn lên
+            final int ROWS_PER_SHEET = 24;
+            int totalSheets = (gsList.size() + ROWS_PER_SHEET - 1) / ROWS_PER_SHEET;
             
             for (int sheetIdx = 0; sheetIdx < totalSheets; sheetIdx++) {
                 Sheet sheet = wb.createSheet("GiamSat_" + (sheetIdx + 1));
                 
-                // Xác định phạm vi người giám sát cho sheet này
                 int startIdx = sheetIdx * ROWS_PER_SHEET;
                 int endIdx = Math.min(startIdx + ROWS_PER_SHEET, gsList.size());
                 
@@ -411,8 +434,6 @@ public class PhanCongManager {
                     Cell c0 = row.createCell(0); c0.setCellValue(String.format("%02d", stt++)); c0.setCellStyle(centerStyle);
                     Cell c1 = row.createCell(1); c1.setCellValue(gs.cb.getMaGV()); c1.setCellStyle(centerStyle);
                     Cell c2 = row.createCell(2); c2.setCellValue(gs.cb.getHoTen()); c2.setCellStyle(leftStyle);
-                    
-                    // Mỗi giám sát chỉ được giao 1 phòng (phong_tu = phong_den)
                     Cell c3 = row.createCell(3); c3.setCellValue(gs.phongTu); c3.setCellStyle(centerStyle);
                 }
 
@@ -437,10 +458,10 @@ public class PhanCongManager {
                 sheet.setColumnWidth(3, 5000);
             }
 
-            try (FileOutputStream fos = new FileOutputStream(fileName)) {
-                wb.write(fos);
-            }
+            wb.write(baos);
         }
+        
+        return new ExcelFileData("DANHSACH_GIAMSAT_Ca" + caThi + ".XLSX", baos.toByteArray());
     }
 
     private static class PhanCongData {

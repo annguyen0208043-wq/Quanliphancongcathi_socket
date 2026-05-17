@@ -310,6 +310,9 @@ public class PhangThiClient extends JFrame {
                         } else if (message.contains("\"log\":")) {
                             String logContent = message.replace("{\"log\":\"", "").replace("\"}", "");
                             log(logContent);
+                        } else if (message.contains("\"files\":") && message.contains("\"base64\":")) {
+                            // Xử lý dữ liệu Excel từ Server
+                            handleExcelDownload(message);
                         } else {
                             log("\n[Server]:\n" + formatJson(message));
                         }
@@ -360,6 +363,92 @@ public class PhangThiClient extends JFrame {
             txtCustomCommand.setText("");
         } else {
             JOptionPane.showMessageDialog(this, "Chưa kết nối đến Server!", "Lỗi", JOptionPane.WARNING_MESSAGE);
+        }
+    }
+
+    private void handleExcelDownload(String jsonResponse) {
+        try {
+            // Parse JSON để lấy message
+            int msgStart = jsonResponse.indexOf("\"message\":\"") + 11;
+            int msgEnd = jsonResponse.indexOf("\"", msgStart);
+            String message = jsonResponse.substring(msgStart, msgEnd);
+            
+            // Lấy danh sách files
+            java.util.List<java.util.Map<String, String>> files = new java.util.ArrayList<>();
+            int filesIdx = jsonResponse.indexOf("\"files\":[");
+            if (filesIdx != -1) {
+                int filesEnd = jsonResponse.indexOf("]", filesIdx);
+                String filesStr = jsonResponse.substring(filesIdx + 9, filesEnd);
+                
+                // Parse từng file
+                int idx = 0;
+                while (idx < filesStr.length()) {
+                    int fileStart = filesStr.indexOf("{", idx);
+                    int fileEnd = filesStr.indexOf("}", fileStart);
+                    if (fileStart == -1) break;
+                    
+                    String fileObj = filesStr.substring(fileStart + 1, fileEnd);
+                    
+                    // Lấy fileName
+                    int fnStart = fileObj.indexOf("\"fileName\":\"") + 12;
+                    int fnEnd = fileObj.indexOf("\"", fnStart);
+                    String fileName = fileObj.substring(fnStart, fnEnd);
+                    
+                    // Lấy base64
+                    int b64Start = fileObj.indexOf("\"base64\":\"") + 10;
+                    int b64End = fileObj.lastIndexOf("\"");
+                    String base64Data = fileObj.substring(b64Start, b64End);
+                    
+                    java.util.Map<String, String> fileMap = new java.util.HashMap<>();
+                    fileMap.put("fileName", fileName);
+                    fileMap.put("base64", base64Data);
+                    files.add(fileMap);
+                    
+                    idx = fileEnd + 1;
+                }
+            }
+            
+            // Nếu có file, hiển thị dialog để chọn thư mục lưu
+            if (!files.isEmpty()) {
+                log("\n✅ Nhận được " + files.size() + " file Excel từ Server");
+                log("Đang chọn thư mục để lưu file...");
+                
+                JFileChooser folderChooser = new JFileChooser();
+                folderChooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+                folderChooser.setDialogTitle("Chọn thư mục lưu file Excel");
+                
+                int result = folderChooser.showSaveDialog(PhangThiClient.this);
+                
+                if (result == JFileChooser.APPROVE_OPTION) {
+                    java.io.File targetFolder = folderChooser.getSelectedFile();
+                    
+                    for (java.util.Map<String, String> file : files) {
+                        String fileName = file.get("fileName");
+                        String base64Data = file.get("base64");
+                        
+                        try {
+                            byte[] excelData = java.util.Base64.getDecoder().decode(base64Data);
+                            java.io.File excelFile = new java.io.File(targetFolder, fileName);
+                            java.nio.file.Files.write(excelFile.toPath(), excelData);
+                            log("✅ Đã lưu: " + excelFile.getAbsolutePath());
+                        } catch (Exception e) {
+                            log("❌ Lỗi lưu file " + fileName + ": " + e.getMessage());
+                        }
+                    }
+                    
+                    log("\n✅ " + message);
+                    JOptionPane.showMessageDialog(PhangThiClient.this, 
+                        "Đã lưu " + files.size() + " file Excel thành công!", 
+                        "Thành công", JOptionPane.INFORMATION_MESSAGE);
+                } else {
+                    log("❌ Đã hủy lưu file.");
+                }
+            } else {
+                log("\n[Server]: " + message);
+            }
+        } catch (Exception e) {
+            log("❌ Lỗi xử lý dữ liệu Excel: " + e.getMessage());
+            e.printStackTrace();
         }
     }
 

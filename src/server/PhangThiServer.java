@@ -126,8 +126,8 @@ public class PhangThiServer extends WebSocketServer {
                         }
                     }
 
-                    String resultMsg = util.PhanCongManager.phanCongVaXuatFile(n, m, caThi);
-                    return "{\"status\":\"success\", \"message\":\"" + resultMsg.replace("\"", "\\\"").replace("\n", "\\n") + "\"}";
+                    String resultJson = util.PhanCongManager.phanCongVaXuatFile(n, m, caThi);
+                    return resultJson;
                 } catch (Exception e) {
                     return "{\"error\":\"Tham số n, m hoặc ca thi không hợp lệ!\"}";
                 }

@@ -17,7 +17,7 @@ public class DatabaseConfig {
     // ── Chỉnh thông tin kết nối ở đây ──────────────────────────
     private static final String HOST     = "localhost";   // IP máy chủ MySQL
     private static final String PORT     = "3306";
-    private static final String DATABASE = "phanthi";
+    private static final String DATABASE = "phanthi1";
     private static final String USERNAME = "root";
     private static final String PASSWORD = "root";            // đổi thành mật khẩu MySQL của bạn
     // ────────────────────────────────────────────────────────────
