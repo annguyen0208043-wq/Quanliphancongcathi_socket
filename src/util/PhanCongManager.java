@@ -16,7 +16,11 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public class PhanCongManager {
 
@@ -29,173 +33,175 @@ public class PhanCongManager {
         }
 
         try {
-            // 1. Lấy n phòng thi
+            // 1. Lấy tất cả phòng thi cần thiết (sắp xếp từ 1)
             List<PhongThi> dsPhong = new ArrayList<>();
             try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT so_phong, dia_diem FROM phong_thi LIMIT " + n)) {
+                 ResultSet rs = st.executeQuery("SELECT so_phong, dia_diem FROM phong_thi ORDER BY CAST(so_phong AS UNSIGNED) LIMIT " + n)) {
                 while (rs.next()) {
                     dsPhong.add(new PhongThi(rs.getString("so_phong"), rs.getString("dia_diem")));
                 }
             }
 
-            if (dsPhong.size() < n) {
-                return "Lỗi: Database chỉ có " + dsPhong.size() + " phòng thi, không đủ " + n;
+            if (dsPhong.size() < n) return "Lỗi: Database chỉ có " + dsPhong.size() + " phòng thi, không đủ " + n;
+
+            // 2. Lấy TẤT CẢ cán bộ trong DB
+            List<CanBo> tatCaCanBo = new ArrayList<>();
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT ma_gv, ho_ten, ngay_sinh, don_vi FROM can_bo")) {
+                while (rs.next()) {
+                    tatCaCanBo.add(new CanBo(rs.getString("ma_gv"), rs.getString("ho_ten"), rs.getString("ngay_sinh"), rs.getString("don_vi")));
+                }
             }
 
-            // 2. Lấy m cán bộ
+            if (tatCaCanBo.size() < m) return "Lỗi: Database tổng cộng chỉ có " + tatCaCanBo.size() + " cán bộ, không đủ số lượng " + m + " yêu cầu.";
+
+            // ------------------------------------------------------------------
+            // THUẬT TOÁN BỐC THĂM VÀ KIỂM TRA ĐIỀU KIỆN 
+            // ------------------------------------------------------------------
+            Map<String, Set<String>> historyRooms = new HashMap<>();
+            Map<String, Set<String>> historyPairs = new HashMap<>();
+
+            // Đọc lịch sử các ca trước (Chỉ đọc các ca < caThi, nên chạy lại ca nào thì lịch sử của ca đó bị bỏ qua)
+            String sqlHistory = "SELECT so_phong, giam_thi_1, giam_thi_2 FROM phan_cong WHERE ca_thi < ?";
+            try (PreparedStatement ps = conn.prepareStatement(sqlHistory)) {
+                ps.setInt(1, caThi);
+                ResultSet rs = ps.executeQuery();
+                while (rs.next()) {
+                    String room = rs.getString("so_phong");
+                    String gt1 = rs.getString("giam_thi_1");
+                    String gt2 = rs.getString("giam_thi_2");
+
+                    if (gt1 != null) {
+                        historyRooms.computeIfAbsent(gt1, k -> new HashSet<>()).add(room);
+                        if (gt2 != null) historyPairs.computeIfAbsent(gt1, k -> new HashSet<>()).add(gt2);
+                    }
+                    if (gt2 != null) {
+                        historyRooms.computeIfAbsent(gt2, k -> new HashSet<>()).add(room);
+                        if (gt1 != null) historyPairs.computeIfAbsent(gt2, k -> new HashSet<>()).add(gt1);
+                    }
+                }
+            }
+
+            boolean isValid = false;
+            int maxRetries = 50000;
+            int attempt = 0;
             List<CanBo> dsCanBo = new ArrayList<>();
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT ma_gv, ho_ten, ngay_sinh, don_vi FROM can_bo LIMIT " + m)) {
-                while (rs.next()) {
-                    dsCanBo.add(new CanBo(rs.getString("ma_gv"), rs.getString("ho_ten"), rs.getString("ngay_sinh"), rs.getString("don_vi")));
-                }
-            }
 
-            if (dsCanBo.size() < m) {
-                return "Lỗi: Database chỉ có " + dsCanBo.size() + " cán bộ, không đủ " + m;
-            }
+            while (!isValid && attempt < maxRetries) {
+                Collections.shuffle(tatCaCanBo);
+                dsCanBo = new ArrayList<>(tatCaCanBo.subList(0, m)); 
+                
+                isValid = true;
 
-            // 3. Xây dựng danh sách cặp giám thị đã gặp nhau (trừ ca hiện tại ra nếu có)
-            java.util.Set<String> alreadyMet = new java.util.HashSet<>();
-            try (Statement st = conn.createStatement();
-                 ResultSet rs = st.executeQuery("SELECT giam_thi_1, giam_thi_2 FROM phan_cong WHERE ca_thi != " + caThi)) {
-                while (rs.next()) {
-                    String g1 = rs.getString(1);
-                    String g2 = rs.getString(2);
-                    String pair = g1.compareTo(g2) < 0 ? (g1 + "-" + g2) : (g2 + "-" + g1);
-                    alreadyMet.add(pair);
-                }
-            }
-
-            // 4. Thuật toán tìm cặp ngẫu nhiên (Không đệ quy)
-            boolean success = false;
-            int MAX_TRIES = 2000;
-            List<PhanCongData> pcList = new ArrayList<>();
-            List<CanBo> dsGiamSat = new ArrayList<>();
-
-            for (int tryCount = 0; tryCount < MAX_TRIES; tryCount++) {
-                Collections.shuffle(dsCanBo);
-                boolean[] used = new boolean[m];
-                pcList.clear();
-                dsGiamSat.clear();
-
-                boolean validShuffle = true;
                 for (int i = 0; i < n; i++) {
-                    CanBo gt1 = null;
-                    int idx1 = -1;
-                    for (int j = 0; j < m; j++) {
-                        if (!used[j]) { gt1 = dsCanBo.get(j); idx1 = j; break; }
-                    }
-                    if (gt1 == null) { validShuffle = false; break; }
-                    used[idx1] = true;
-
-                    CanBo gt2 = null;
-                    int idx2 = -1;
-                    for (int j = idx1 + 1; j < m; j++) {
-                        if (!used[j]) {
-                            CanBo candidate = dsCanBo.get(j);
-                            String g1 = gt1.getMaGV();
-                            String g2 = candidate.getMaGV();
-                            String pairKey = g1.compareTo(g2) < 0 ? (g1 + "-" + g2) : (g2 + "-" + g1);
-                            
-                            if (!alreadyMet.contains(pairKey)) {
-                                gt2 = candidate;
-                                idx2 = j;
-                                break;
-                            }
-                        }
-                    }
-
-                    if (gt2 == null) {
-                        validShuffle = false;
-                        break;
-                    }
-                    used[idx2] = true;
-
+                    CanBo gt1 = dsCanBo.get(i * 2);
+                    CanBo gt2 = dsCanBo.get(i * 2 + 1);
                     PhongThi pt = dsPhong.get(i);
-                    pcList.add(new PhanCongData(pt.getSoPhong(), gt1, gt2));
-                }
 
-                if (validShuffle) {
-                    success = true;
-                    for (int j = 0; j < m; j++) {
-                        if (!used[j]) dsGiamSat.add(dsCanBo.get(j));
+                    Set<String> r1 = historyRooms.getOrDefault(gt1.getMaGV(), Collections.emptySet());
+                    Set<String> r2 = historyRooms.getOrDefault(gt2.getMaGV(), Collections.emptySet());
+                    Set<String> p1 = historyPairs.getOrDefault(gt1.getMaGV(), Collections.emptySet());
+
+                    if (r1.contains(pt.getSoPhong()) || r2.contains(pt.getSoPhong()) || p1.contains(gt2.getMaGV())) {
+                        isValid = false;
+                        break; 
                     }
-                    break;
                 }
+                attempt++;
             }
 
-            if (!success) {
-                return "Lỗi: Không thể tìm được tổ hợp phân công không trùng lặp (Đã thử " + MAX_TRIES + " lần). Hãy thử lại hoặc tăng số lượng cán bộ!";
+            String warningMsg = "";
+            if (!isValid) {
+                Collections.shuffle(tatCaCanBo);
+                dsCanBo = new ArrayList<>(tatCaCanBo.subList(0, m));
+                warningMsg = "\n⚠️ CẢNH BÁO: Không thể tìm ra nhóm " + m + " người thỏa mãn 100% luật chống lặp phòng/cặp. Hệ thống đã bốc ngẫu nhiên dự phòng!";
             }
+            // ------------------------------------------------------------------
 
-            // 5. Lưu phân công vào Database
+            // Cập nhật DB: Xóa ca thi này (nếu đã có từ trước) để ghi đè
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM phan_cong WHERE ca_thi = ?")) {
                 ps.setInt(1, caThi);
                 ps.executeUpdate();
             }
 
             String sqlInsertPC = "INSERT INTO phan_cong (ca_thi, so_phong, giam_thi_1, giam_thi_2) VALUES (?, ?, ?, ?)";
+            List<PhanCongData> pcList = new ArrayList<>();
+
             try (PreparedStatement ps = conn.prepareStatement(sqlInsertPC)) {
-                for (PhanCongData pc : pcList) {
+                for (int i = 0; i < n; i++) {
+                    CanBo gt1 = dsCanBo.get(i * 2);
+                    CanBo gt2 = dsCanBo.get(i * 2 + 1);
+                    PhongThi pt = dsPhong.get(i);
+
                     ps.setInt(1, caThi);
-                    ps.setString(2, pc.soPhong);
-                    ps.setString(3, pc.gt1.getMaGV());
-                    ps.setString(4, pc.gt2.getMaGV());
+                    ps.setString(2, pt.getSoPhong());
+                    ps.setString(3, gt1.getMaGV());
+                    ps.setString(4, gt2.getMaGV());
                     ps.addBatch();
+
+                    pcList.add(new PhanCongData(pt.getSoPhong(), gt1, gt2));
                 }
                 ps.executeBatch();
             }
 
-            // 6. Phân công giám sát hành lang
+            // Phân công giám sát - Logic mới: chia đều giám sát cho từng phòng
+            // (Mỗi phòng có thể có nhiều giám sát)
+            List<CanBo> dsGiamSat = dsCanBo.subList(2 * n, m);
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM giam_sat WHERE ca_thi = ?")) {
                 ps.setInt(1, caThi);
                 ps.executeUpdate();
             }
 
+            String sqlInsertGS = "INSERT INTO giam_sat (ca_thi, ma_gv, phong_tu, phong_den) VALUES (?, ?, ?, ?)";
             List<GiamSatData> gsList = new ArrayList<>();
+
             if (!dsGiamSat.isEmpty()) {
-                String sqlInsertGS = "INSERT INTO giam_sat (ca_thi, ma_gv, phong_tu, phong_den) VALUES (?, ?, ?, ?)";
                 int k = dsGiamSat.size();
+                int giamSatPerPhong = k / n;        // Giám sát cho mỗi phòng
+                int duGiamSat = k % n;              // Phòng cuối cùng được thêm
+                
                 try (PreparedStatement ps = conn.prepareStatement(sqlInsertGS)) {
-                    for (int i = 0; i < k; i++) {
-                        int startRoomIdx = (i * n) / k;
-                        int endRoomIdx = ((i + 1) * n - 1) / k;
+                    int giamSatIdx = 0;
+                    
+                    for (int i = 0; i < n; i++) {
+                        PhongThi phong = dsPhong.get(i);
+                        // Phòng đầu (duGiamSat) sẽ được thêm 1 giám sát
+                        int numGS = giamSatPerPhong + (i < duGiamSat ? 1 : 0);
                         
-                        String phongTu = dsPhong.get(startRoomIdx).getSoPhong();
-                        String phongDen = dsPhong.get(endRoomIdx).getSoPhong();
-
-                        CanBo gs = dsGiamSat.get(i);
-                        ps.setInt(1, caThi);
-                        ps.setString(2, gs.getMaGV());
-                        ps.setString(3, phongTu);
-                        ps.setString(4, phongDen);
-                        ps.addBatch();
-
-                        gsList.add(new GiamSatData(gs, phongTu, phongDen));
+                        for (int j = 0; j < numGS; j++) {
+                            if (giamSatIdx >= dsGiamSat.size()) break;
+                            
+                            CanBo gs = dsGiamSat.get(giamSatIdx++);
+                            ps.setInt(1, caThi);
+                            ps.setString(2, gs.getMaGV());
+                            // phong_tu và phong_den cùng là phòng này (mỗi giám sát cho 1 phòng)
+                            ps.setString(3, phong.getSoPhong());
+                            ps.setString(4, phong.getSoPhong());
+                            ps.addBatch();
+                            
+                            gsList.add(new GiamSatData(gs, phong.getSoPhong(), phong.getSoPhong()));
+                        }
                     }
                     ps.executeBatch();
                 }
             }
 
-            // 5. Xuất file Excel với format đẹp
-            String timestamp = new SimpleDateFormat("yyyyMMdd_HHmmss").format(new Date());
-            String fNamePC = "DANHSACH_PHANCONG_Ca" + caThi + "_" + timestamp + ".XLSX";
-            String fNameGS = "DANHSACH_GIAMSAT_Ca" + caThi + "_" + timestamp + ".XLSX";
+            // Đổi tên file: Bỏ timestamp đi để tự động ghi đè file cũ của ca thi tương ứng
+            String fNamePC = "DANHSACH_PHANCONG_Ca" + caThi + ".XLSX";
+            String fNameGS = "DANHSACH_GIAMSAT_Ca" + caThi + ".XLSX";
             
             xuatExcelPhanCong(pcList, caThi, fNamePC);
             xuatExcelGiamSat(gsList, caThi, fNameGS);
 
-            return "Phân công thành công cho " + n + " phòng và " + m + " cán bộ!\nĐã xuất file:\n- " + fNamePC + "\n- " + fNameGS;
+            return "Phân công thành công cho " + n + " phòng và " + m + " cán bộ!" + warningMsg + "\nĐã xuất/ghi đè file:\n- " + fNamePC + "\n- " + fNameGS;
 
         } catch (Exception e) {
             e.printStackTrace();
-            return "Lỗi trong quá trình phân công: " + e.getMessage();
+            return "Lỗi trong quá trình phân công (Lưu ý: Tắt file Excel nếu đang mở): " + e.getMessage();
         }
     }
 
     private static void taoHeaderChung(Workbook wb, Sheet sheet, int totalCols, String titleText) {
-        // Styles
         CellStyle titleQuocHieuStyle = wb.createCellStyle();
         Font fQuocHieu = wb.createFont();
         fQuocHieu.setFontName("Times New Roman");
@@ -220,21 +226,18 @@ public class PhanCongManager {
         titleMainStyle.setFont(fMain);
         titleMainStyle.setAlignment(HorizontalAlignment.CENTER);
 
-        // Row 0
         Row r0 = sheet.createRow(0);
         Cell c0 = r0.createCell(0);
         c0.setCellValue("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM");
         c0.setCellStyle(titleQuocHieuStyle);
         sheet.addMergedRegion(new CellRangeAddress(0, 0, 0, totalCols - 1));
 
-        // Row 1
         Row r1 = sheet.createRow(1);
         Cell c1 = r1.createCell(0);
         c1.setCellValue("Độc lập - Tự do - Hạnh phúc");
         c1.setCellStyle(titleQuocHieuStyle);
         sheet.addMergedRegion(new CellRangeAddress(1, 1, 0, totalCols - 1));
 
-        // Row 2
         Row r2 = sheet.createRow(2);
         Cell c2 = r2.createCell(0);
         String dateStr = new SimpleDateFormat("dd").format(new Date());
@@ -244,7 +247,6 @@ public class PhanCongManager {
         c2.setCellStyle(titleDateStyle);
         sheet.addMergedRegion(new CellRangeAddress(2, 2, 0, totalCols - 1));
 
-        // Row 4 (Title)
         Row r4 = sheet.createRow(4);
         Cell c4 = r4.createCell(0);
         c4.setCellValue(titleText);
@@ -276,91 +278,96 @@ public class PhanCongManager {
 
     private static void xuatExcelPhanCong(List<PhanCongData> pcList, int caThi, String fileName) throws Exception {
         try (Workbook wb = new XSSFWorkbook()) {
-            Sheet sheet = wb.createSheet("PhanCong");
+            final int ROWS_PER_SHEET = 24; // Max 24 người/sheet (12 phòng x 2 giám thị)
+            int totalSheets = (pcList.size() * 2 + ROWS_PER_SHEET - 1) / ROWS_PER_SHEET; // Làm tròn lên
             
-            // Header chung
-            String title = "DANH SÁCH PHÂN CÔNG CA THI " + String.format("%02d", caThi);
-            taoHeaderChung(wb, sheet, 6, title);
+            for (int sheetIdx = 0; sheetIdx < totalSheets; sheetIdx++) {
+                Sheet sheet = wb.createSheet("PhanCong_" + (sheetIdx + 1));
+                
+                // Xác định phạm vi phòng cho sheet này
+                int startIdx = (sheetIdx * ROWS_PER_SHEET) / 2;
+                int endIdx = Math.min(startIdx + (ROWS_PER_SHEET / 2), pcList.size());
+                if (sheetIdx == totalSheets - 1) endIdx = pcList.size(); // Sheet cuối
+                
+                String title = "DANH SÁCH PHÂN CÔNG CA THI " + String.format("%02d", caThi) + 
+                               " (Trang " + (sheetIdx + 1) + "/" + totalSheets + ")";
+                taoHeaderChung(wb, sheet, 6, title);
 
-            // Table Styles
-            CellStyle headerStyle = createTableStyle(wb, true, true);
-            CellStyle centerStyle = createTableStyle(wb, false, true);
-            CellStyle leftStyle = createTableStyle(wb, false, false);
+                CellStyle headerStyle = createTableStyle(wb, true, true);
+                CellStyle centerStyle = createTableStyle(wb, false, true);
+                CellStyle leftStyle = createTableStyle(wb, false, false);
 
-            // Table Headers (Row 6, 7)
-            Row r6 = sheet.createRow(6);
-            Row r7 = sheet.createRow(7);
-            
-            // Fill headers
-            for (int i = 0; i <= 5; i++) {
-                Cell cell6 = r6.createCell(i);
-                cell6.setCellStyle(headerStyle);
-                Cell cell7 = r7.createCell(i);
-                cell7.setCellStyle(headerStyle);
+                Row r6 = sheet.createRow(6);
+                Row r7 = sheet.createRow(7);
+                
+                for (int i = 0; i <= 5; i++) {
+                    Cell cell6 = r6.createCell(i);
+                    cell6.setCellStyle(headerStyle);
+                    Cell cell7 = r7.createCell(i);
+                    cell7.setCellStyle(headerStyle);
+                }
+
+                r6.getCell(0).setCellValue("STT");
+                sheet.addMergedRegion(new CellRangeAddress(6, 7, 0, 0));
+
+                r6.getCell(1).setCellValue("Mã GV");
+                sheet.addMergedRegion(new CellRangeAddress(6, 7, 1, 1));
+
+                r6.getCell(2).setCellValue("Họ và tên");
+                sheet.addMergedRegion(new CellRangeAddress(6, 7, 2, 2));
+
+                r6.getCell(3).setCellValue("GIÁM THỊ");
+                sheet.addMergedRegion(new CellRangeAddress(6, 6, 3, 4));
+                r7.getCell(3).setCellValue("Giám thị 1");
+                r7.getCell(4).setCellValue("Giám thị 2");
+
+                r6.getCell(5).setCellValue("Phòng thi");
+                sheet.addMergedRegion(new CellRangeAddress(6, 7, 5, 5));
+
+                int rowIdx = 8;
+                int stt = 1;
+                for (int i = startIdx; i < endIdx; i++) {
+                    PhanCongData pc = pcList.get(i);
+                    
+                    Row row1 = sheet.createRow(rowIdx++);
+                    Cell c0_1 = row1.createCell(0); c0_1.setCellValue(String.format("%02d", stt++)); c0_1.setCellStyle(centerStyle);
+                    Cell c1_1 = row1.createCell(1); c1_1.setCellValue(pc.gt1.getMaGV()); c1_1.setCellStyle(centerStyle);
+                    Cell c2_1 = row1.createCell(2); c2_1.setCellValue(pc.gt1.getHoTen()); c2_1.setCellStyle(leftStyle);
+                    Cell c3_1 = row1.createCell(3); c3_1.setCellValue("X"); c3_1.setCellStyle(centerStyle);
+                    Cell c4_1 = row1.createCell(4); c4_1.setCellValue(""); c4_1.setCellStyle(centerStyle);
+                    Cell c5_1 = row1.createCell(5); c5_1.setCellValue(pc.soPhong); c5_1.setCellStyle(centerStyle);
+
+                    Row row2 = sheet.createRow(rowIdx++);
+                    Cell c0_2 = row2.createCell(0); c0_2.setCellValue(String.format("%02d", stt++)); c0_2.setCellStyle(centerStyle);
+                    Cell c1_2 = row2.createCell(1); c1_2.setCellValue(pc.gt2.getMaGV()); c1_2.setCellStyle(centerStyle);
+                    Cell c2_2 = row2.createCell(2); c2_2.setCellValue(pc.gt2.getHoTen()); c2_2.setCellStyle(leftStyle);
+                    Cell c3_2 = row2.createCell(3); c3_2.setCellValue(""); c3_2.setCellStyle(centerStyle);
+                    Cell c4_2 = row2.createCell(4); c4_2.setCellValue("X"); c4_2.setCellStyle(centerStyle);
+                    Cell c5_2 = row2.createCell(5); c5_2.setCellValue(pc.soPhong); c5_2.setCellStyle(centerStyle);
+                }
+
+                rowIdx++;
+                Row footerRow = sheet.createRow(rowIdx);
+                Cell footerCell = footerRow.createCell(0);
+                String timeStr = new SimpleDateFormat("HH:mm:ss - dd/MM/yyyy").format(new Date());
+                footerCell.setCellValue("Trên đây là danh sách phân công chính thức được in lúc " + timeStr + ".");
+                
+                CellStyle footerStyle = wb.createCellStyle();
+                Font fFooter = wb.createFont();
+                fFooter.setFontName("Times New Roman");
+                fFooter.setFontHeightInPoints((short) 12);
+                fFooter.setItalic(true);
+                footerStyle.setFont(fFooter);
+                footerCell.setCellStyle(footerStyle);
+                sheet.addMergedRegion(new CellRangeAddress(rowIdx, rowIdx, 0, 5));
+
+                sheet.setColumnWidth(0, 2000);
+                sheet.setColumnWidth(1, 4000);
+                sheet.setColumnWidth(2, 7000);
+                sheet.setColumnWidth(3, 3500);
+                sheet.setColumnWidth(4, 3500);
+                sheet.setColumnWidth(5, 3000);
             }
-
-            r6.getCell(0).setCellValue("STT");
-            sheet.addMergedRegion(new CellRangeAddress(6, 7, 0, 0));
-
-            r6.getCell(1).setCellValue("Mã GV");
-            sheet.addMergedRegion(new CellRangeAddress(6, 7, 1, 1));
-
-            r6.getCell(2).setCellValue("Họ và tên");
-            sheet.addMergedRegion(new CellRangeAddress(6, 7, 2, 2));
-
-            r6.getCell(3).setCellValue("GIÁM THỊ");
-            sheet.addMergedRegion(new CellRangeAddress(6, 6, 3, 4));
-            r7.getCell(3).setCellValue("Giám thị 1");
-            r7.getCell(4).setCellValue("Giám thị 2");
-
-            r6.getCell(5).setCellValue("Phòng thi");
-            sheet.addMergedRegion(new CellRangeAddress(6, 7, 5, 5));
-
-            int rowIdx = 8;
-            int stt = 1;
-            for (PhanCongData pc : pcList) {
-                // Dòng Giám thị 1
-                Row row1 = sheet.createRow(rowIdx++);
-                Cell c0_1 = row1.createCell(0); c0_1.setCellValue(String.format("%02d", stt++)); c0_1.setCellStyle(centerStyle);
-                Cell c1_1 = row1.createCell(1); c1_1.setCellValue(pc.gt1.getMaGV()); c1_1.setCellStyle(centerStyle);
-                Cell c2_1 = row1.createCell(2); c2_1.setCellValue(pc.gt1.getHoTen()); c2_1.setCellStyle(leftStyle);
-                Cell c3_1 = row1.createCell(3); c3_1.setCellValue("X"); c3_1.setCellStyle(centerStyle);
-                Cell c4_1 = row1.createCell(4); c4_1.setCellValue(""); c4_1.setCellStyle(centerStyle);
-                Cell c5_1 = row1.createCell(5); c5_1.setCellValue(pc.soPhong); c5_1.setCellStyle(centerStyle);
-
-                // Dòng Giám thị 2
-                Row row2 = sheet.createRow(rowIdx++);
-                Cell c0_2 = row2.createCell(0); c0_2.setCellValue(String.format("%02d", stt++)); c0_2.setCellStyle(centerStyle);
-                Cell c1_2 = row2.createCell(1); c1_2.setCellValue(pc.gt2.getMaGV()); c1_2.setCellStyle(centerStyle);
-                Cell c2_2 = row2.createCell(2); c2_2.setCellValue(pc.gt2.getHoTen()); c2_2.setCellStyle(leftStyle);
-                Cell c3_2 = row2.createCell(3); c3_2.setCellValue(""); c3_2.setCellStyle(centerStyle);
-                Cell c4_2 = row2.createCell(4); c4_2.setCellValue("X"); c4_2.setCellStyle(centerStyle);
-                Cell c5_2 = row2.createCell(5); c5_2.setCellValue(pc.soPhong); c5_2.setCellStyle(centerStyle);
-            }
-
-            // Footer
-            rowIdx++;
-            Row footerRow = sheet.createRow(rowIdx);
-            Cell footerCell = footerRow.createCell(0);
-            String timeStr = new SimpleDateFormat("HH:mm:ss - dd/MM/yyyy").format(new Date());
-            footerCell.setCellValue("Trên đây là danh sách phân công chính thức được in lúc " + timeStr + ".");
-            
-            CellStyle footerStyle = wb.createCellStyle();
-            Font fFooter = wb.createFont();
-            fFooter.setFontName("Times New Roman");
-            fFooter.setFontHeightInPoints((short) 12);
-            fFooter.setItalic(true);
-            footerStyle.setFont(fFooter);
-            footerCell.setCellStyle(footerStyle);
-            sheet.addMergedRegion(new CellRangeAddress(rowIdx, rowIdx, 0, 5));
-
-            // Auto-size columns
-            sheet.setColumnWidth(0, 2000);
-            sheet.setColumnWidth(1, 4000);
-            sheet.setColumnWidth(2, 7000);
-            sheet.setColumnWidth(3, 3500);
-            sheet.setColumnWidth(4, 3500);
-            sheet.setColumnWidth(5, 3000);
 
             try (FileOutputStream fos = new FileOutputStream(fileName)) {
                 wb.write(fos);
@@ -370,56 +377,65 @@ public class PhanCongManager {
 
     private static void xuatExcelGiamSat(List<GiamSatData> gsList, int caThi, String fileName) throws Exception {
         try (Workbook wb = new XSSFWorkbook()) {
-            Sheet sheet = wb.createSheet("GiamSat");
+            final int ROWS_PER_SHEET = 24; // Max 24 người/sheet
+            int totalSheets = (gsList.size() + ROWS_PER_SHEET - 1) / ROWS_PER_SHEET; // Làm tròn lên
             
-            String title = "DANH SÁCH GIÁM SÁT CA THI " + String.format("%02d", caThi);
-            taoHeaderChung(wb, sheet, 4, title);
-
-            CellStyle headerStyle = createTableStyle(wb, true, true);
-            CellStyle centerStyle = createTableStyle(wb, false, true);
-            CellStyle leftStyle = createTableStyle(wb, false, false);
-
-            // Headers
-            Row r6 = sheet.createRow(6);
-            String[] headers = {"STT", "Mã GV", "Họ và tên", "Phòng thi được giám sát"};
-            for (int i = 0; i < headers.length; i++) {
-                Cell c = r6.createCell(i);
-                c.setCellValue(headers[i]);
-                c.setCellStyle(headerStyle);
-            }
-
-            int rowIdx = 7;
-            int stt = 1;
-            for (GiamSatData gs : gsList) {
-                Row row = sheet.createRow(rowIdx++);
-                Cell c0 = row.createCell(0); c0.setCellValue(String.format("%02d", stt++)); c0.setCellStyle(centerStyle);
-                Cell c1 = row.createCell(1); c1.setCellValue(gs.cb.getMaGV()); c1.setCellStyle(centerStyle);
-                Cell c2 = row.createCell(2); c2.setCellValue(gs.cb.getHoTen()); c2.setCellStyle(leftStyle);
+            for (int sheetIdx = 0; sheetIdx < totalSheets; sheetIdx++) {
+                Sheet sheet = wb.createSheet("GiamSat_" + (sheetIdx + 1));
                 
-                String range = gs.phongTu.equals(gs.phongDen) ? gs.phongTu : "Từ " + gs.phongTu + " đến " + gs.phongDen;
-                Cell c3 = row.createCell(3); c3.setCellValue(range); c3.setCellStyle(centerStyle);
+                // Xác định phạm vi người giám sát cho sheet này
+                int startIdx = sheetIdx * ROWS_PER_SHEET;
+                int endIdx = Math.min(startIdx + ROWS_PER_SHEET, gsList.size());
+                
+                String title = "DANH SÁCH GIÁM SÁT CA THI " + String.format("%02d", caThi) + 
+                               " (Trang " + (sheetIdx + 1) + "/" + totalSheets + ")";
+                taoHeaderChung(wb, sheet, 4, title);
+
+                CellStyle headerStyle = createTableStyle(wb, true, true);
+                CellStyle centerStyle = createTableStyle(wb, false, true);
+                CellStyle leftStyle = createTableStyle(wb, false, false);
+
+                Row r6 = sheet.createRow(6);
+                String[] headers = {"STT", "Mã GV", "Họ và tên", "Phòng thi được giao"};
+                for (int i = 0; i < headers.length; i++) {
+                    Cell c = r6.createCell(i);
+                    c.setCellValue(headers[i]);
+                    c.setCellStyle(headerStyle);
+                }
+
+                int rowIdx = 7;
+                int stt = 1;
+                for (int i = startIdx; i < endIdx; i++) {
+                    GiamSatData gs = gsList.get(i);
+                    Row row = sheet.createRow(rowIdx++);
+                    Cell c0 = row.createCell(0); c0.setCellValue(String.format("%02d", stt++)); c0.setCellStyle(centerStyle);
+                    Cell c1 = row.createCell(1); c1.setCellValue(gs.cb.getMaGV()); c1.setCellStyle(centerStyle);
+                    Cell c2 = row.createCell(2); c2.setCellValue(gs.cb.getHoTen()); c2.setCellStyle(leftStyle);
+                    
+                    // Mỗi giám sát chỉ được giao 1 phòng (phong_tu = phong_den)
+                    Cell c3 = row.createCell(3); c3.setCellValue(gs.phongTu); c3.setCellStyle(centerStyle);
+                }
+
+                rowIdx++;
+                Row footerRow = sheet.createRow(rowIdx);
+                Cell footerCell = footerRow.createCell(0);
+                String timeStr = new SimpleDateFormat("HH:mm:ss - dd/MM/yyyy").format(new Date());
+                footerCell.setCellValue("Trên đây là danh sách phân công chính thức được in lúc " + timeStr + ".");
+                
+                CellStyle footerStyle = wb.createCellStyle();
+                Font fFooter = wb.createFont();
+                fFooter.setFontName("Times New Roman");
+                fFooter.setFontHeightInPoints((short) 12);
+                fFooter.setItalic(true);
+                footerStyle.setFont(fFooter);
+                footerCell.setCellStyle(footerStyle);
+                sheet.addMergedRegion(new CellRangeAddress(rowIdx, rowIdx, 0, 3));
+
+                sheet.setColumnWidth(0, 2000);
+                sheet.setColumnWidth(1, 4000);
+                sheet.setColumnWidth(2, 7000);
+                sheet.setColumnWidth(3, 5000);
             }
-
-            // Footer
-            rowIdx++;
-            Row footerRow = sheet.createRow(rowIdx);
-            Cell footerCell = footerRow.createCell(0);
-            String timeStr = new SimpleDateFormat("HH:mm:ss - dd/MM/yyyy").format(new Date());
-            footerCell.setCellValue("Trên đây là danh sách phân công chính thức được in lúc " + timeStr + ".");
-            
-            CellStyle footerStyle = wb.createCellStyle();
-            Font fFooter = wb.createFont();
-            fFooter.setFontName("Times New Roman");
-            fFooter.setFontHeightInPoints((short) 12);
-            fFooter.setItalic(true);
-            footerStyle.setFont(fFooter);
-            footerCell.setCellStyle(footerStyle);
-            sheet.addMergedRegion(new CellRangeAddress(rowIdx, rowIdx, 0, 3));
-
-            sheet.setColumnWidth(0, 2000);
-            sheet.setColumnWidth(1, 4000);
-            sheet.setColumnWidth(2, 7000);
-            sheet.setColumnWidth(3, 8000);
 
             try (FileOutputStream fos = new FileOutputStream(fileName)) {
                 wb.write(fos);

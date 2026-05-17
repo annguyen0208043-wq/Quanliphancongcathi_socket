@@ -20,7 +20,7 @@ import java.util.Collection;
  */
 public class PhangThiServer extends WebSocketServer {
 
-    private static final int PORT = 8887;
+    private static final int PORT = 9998;
 
     public PhangThiServer() {
         super(new InetSocketAddress(PORT));
