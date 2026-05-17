@@ -31,7 +31,7 @@ public class PhangThiClient extends JFrame {
 
     // Predefined commands
     private final String[] predefinedCommands = {
-            "PING", "GET_CANBO", "GET_PHONG", "GET_PHANCONG:1"
+            "PING"
     };
 
     public PhangThiClient() {
@@ -76,7 +76,7 @@ public class PhangThiClient extends JFrame {
         txtPort = createTextField("8887", 5, mainFont);
         pnlConnection.add(txtPort);
 
-        btnConnect = createButton("Kết Nối", primaryColor, Color.WHITE, boldFont);
+        btnConnect = createButton("Kết Nối", primaryColor, Color.BLACK, boldFont);
         btnConnect.addActionListener(e -> toggleConnection());
         pnlConnection.add(btnConnect);
 
@@ -113,13 +113,18 @@ public class PhangThiClient extends JFrame {
         JPanel pnlQuickCmds = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 5));
         pnlQuickCmds.setBackground(bgColor);
         for (String cmd : predefinedCommands) {
-            JButton btn = createButton(cmd, new Color(52, 152, 219), Color.WHITE, mainFont);
+            JButton btn = createButton(cmd, new Color(52, 152, 219), Color.BLACK, mainFont);
             btn.addActionListener(e -> sendCommand(cmd));
             pnlQuickCmds.add(btn);
         }
 
+        // Button Thêm dữ liệu
+        JButton btnThemDuLieu = createButton("Thêm Dữ Liệu", new Color(241, 196, 15), Color.BLACK, boldFont);
+        btnThemDuLieu.addActionListener(e -> showImportDialog());
+        pnlQuickCmds.add(btnThemDuLieu);
+
         // Button Phân công & Xuất Excel
-        JButton btnPhanCong = createButton("Phân Công & Xuất Excel", new Color(155, 89, 182), Color.WHITE, boldFont);
+        JButton btnPhanCong = createButton("Phân Công & Xuất Excel", new Color(155, 89, 182), Color.BLACK, boldFont);
         btnPhanCong.addActionListener(e -> showPhanCongDialog());
         pnlQuickCmds.add(btnPhanCong);
 
@@ -130,7 +135,7 @@ public class PhangThiClient extends JFrame {
         pnlCustomCmd.setBackground(bgColor);
         txtCustomCommand = createTextField("", 0, mainFont);
         txtCustomCommand.addActionListener(e -> sendCommand(txtCustomCommand.getText()));
-        btnSend = createButton("Gửi", new Color(46, 204, 113), Color.WHITE, boldFont);
+        btnSend = createButton("Gửi", new Color(46, 204, 113), Color.BLACK, boldFont);
         btnSend.addActionListener(e -> sendCommand(txtCustomCommand.getText()));
 
         pnlCustomCmd.add(txtCustomCommand, BorderLayout.CENTER);
@@ -141,6 +146,31 @@ public class PhangThiClient extends JFrame {
         mainPanel.add(pnlCommand, BorderLayout.SOUTH);
 
         add(mainPanel);
+    }
+
+    private void showImportDialog() {
+        if (webSocketClient == null || !webSocketClient.isOpen()) {
+            JOptionPane.showMessageDialog(this, "Vui lòng kết nối đến Server trước khi Import!", "Lỗi", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        JFileChooser fileChooser = new JFileChooser();
+        fileChooser.setDialogTitle("Chọn file Excel chứa dữ liệu");
+        fileChooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter("Excel Files", "xlsx"));
+        
+        int userSelection = fileChooser.showOpenDialog(this);
+        
+        if (userSelection == JFileChooser.APPROVE_OPTION) {
+            java.io.File fileToImport = fileChooser.getSelectedFile();
+            log("\n> Đang nạp và mã hóa file Excel để gửi lên Server...");
+            try {
+                byte[] fileBytes = java.nio.file.Files.readAllBytes(fileToImport.toPath());
+                String base64Data = java.util.Base64.getEncoder().encodeToString(fileBytes);
+                webSocketClient.send("IMPORT_EXCEL_B64:" + base64Data);
+            } catch (java.io.IOException ex) {
+                JOptionPane.showMessageDialog(this, "Không thể đọc file: " + ex.getMessage(), "Lỗi", JOptionPane.ERROR_MESSAGE);
+            }
+        }
     }
 
     private void showPhanCongDialog() {
@@ -254,7 +284,35 @@ public class PhangThiClient extends JFrame {
                 @Override
                 public void onMessage(String message) {
                     SwingUtilities.invokeLater(() -> {
-                        log("\n[Server]:\n" + formatJson(message));
+                        if (message.contains("\"status\":\"confirm\"")) {
+                            // Xử lý xác nhận ghi đè ca thi
+                            String msgContent = "Bạn có chắc chắn muốn ghi đè?";
+                            String cmdContent = "";
+                            try {
+                                // Extract thô sơ
+                                int msgStart = message.indexOf("\"message\":\"") + 11;
+                                int msgEnd = message.indexOf("\"", msgStart);
+                                msgContent = message.substring(msgStart, msgEnd);
+                                
+                                int cmdStart = message.indexOf("\"command\":\"") + 11;
+                                int cmdEnd = message.indexOf("\"", cmdStart);
+                                cmdContent = message.substring(cmdStart, cmdEnd);
+                            } catch (Exception e) {}
+                            
+                            int dialogResult = JOptionPane.showConfirmDialog(PhangThiClient.this, 
+                                msgContent, "Xác nhận ghi đè", JOptionPane.YES_NO_OPTION);
+                            
+                            if (dialogResult == JOptionPane.YES_OPTION && !cmdContent.isEmpty()) {
+                                webSocketClient.send(cmdContent);
+                            } else {
+                                log("\n❌ Đã hủy lệnh phân công.");
+                            }
+                        } else if (message.contains("\"log\":")) {
+                            String logContent = message.replace("{\"log\":\"", "").replace("\"}", "");
+                            log(logContent);
+                        } else {
+                            log("\n[Server]:\n" + formatJson(message));
+                        }
                     });
                 }
 

@@ -48,35 +48,62 @@ public class ExcelReader {
      * @param filePath đường dẫn file .xlsx (vd: "data/CANBOCOITHI.xlsx")
      */
     public static void docVaLuuExcel(String filePath) {
-        System.out.println("[Excel] Đọc file: " + filePath);
+        docVaLuuExcel(filePath, null);
+    }
 
-        try (FileInputStream fis      = new FileInputStream(new File(filePath));
-             Workbook         workbook = new XSSFWorkbook(fis)) {
+    private static void log(java.util.function.Consumer<String> logger, String msg) {
+        if (logger != null) logger.accept(msg);
+        else System.out.println(msg);
+    }
+
+    private static void logErr(java.util.function.Consumer<String> logger, String msg) {
+        if (logger != null) logger.accept("[LỖI] " + msg);
+        else System.err.println(msg);
+    }
+
+    /**
+     * Đọc toàn bộ file Excel và lưu vào MySQL, hỗ trợ đẩy log ra UI (TỪ ĐƯỜNG DẪN)
+     */
+    public static void docVaLuuExcel(String filePath, java.util.function.Consumer<String> logger) {
+        log(logger, "[Excel] Đọc file: " + filePath);
+        try (FileInputStream fis = new FileInputStream(new File(filePath))) {
+            docVaLuuExcel(fis, logger);
+        } catch (IOException e) {
+            logErr(logger, "[Excel] Lỗi mở file: " + e.getMessage());
+            e.printStackTrace();
+        }
+    }
+
+    /**
+     * Đọc Excel từ InputStream (Hỗ trợ nạp file qua mạng)
+     */
+    public static void docVaLuuExcel(java.io.InputStream is, java.util.function.Consumer<String> logger) {
+        try (Workbook workbook = new XSSFWorkbook(is)) {
 
             int soSheet = workbook.getNumberOfSheets();
-            System.out.println("[Excel] File có " + soSheet + " sheet");
+            log(logger, "[Excel] File có " + soSheet + " sheet");
 
             // ── Sheet 0: Cán bộ ──
             if (soSheet >= 1) {
                 Sheet sheetCanBo = workbook.getSheetAt(0);
-                System.out.println("[Excel] Đọc sheet cán bộ: " + sheetCanBo.getSheetName());
-                List<CanBo> dsCanBo = docSheetCanBo(sheetCanBo);
-                luuCanBoVaoDB(dsCanBo);
+                log(logger, "[Excel] Đọc sheet cán bộ: " + sheetCanBo.getSheetName());
+                List<CanBo> dsCanBo = docSheetCanBo(sheetCanBo, logger);
+                luuCanBoVaoDB(dsCanBo, logger);
             }
 
             // ── Sheet 1: Phòng thi ──
             if (soSheet >= 2) {
                 Sheet sheetPhong = workbook.getSheetAt(1);
-                System.out.println("[Excel] Đọc sheet phòng thi: " + sheetPhong.getSheetName());
-                List<PhongThi> dsPhong = docSheetPhongThi(sheetPhong);
-                luuPhongThiVaoDB(dsPhong);
+                log(logger, "[Excel] Đọc sheet phòng thi: " + sheetPhong.getSheetName());
+                List<PhongThi> dsPhong = docSheetPhongThi(sheetPhong, logger);
+                luuPhongThiVaoDB(dsPhong, logger);
             }
 
-            System.out.println("[Excel] ✅ Hoàn thành đọc và lưu Excel vào MySQL");
+            log(logger, "[Excel] ✅ Hoàn thành đọc và lưu Excel vào MySQL");
 
         } catch (IOException e) {
-            System.err.println("[Excel] Lỗi đọc file: " + e.getMessage());
-            System.err.println("        → Kiểm tra đường dẫn file và thư viện POI trong lib/");
+            logErr(logger, "[Excel] Lỗi đọc file: " + e.getMessage());
+            logErr(logger, "        → Kiểm tra đường dẫn file và thư viện POI trong lib/");
             e.printStackTrace();
         }
     }
@@ -84,9 +111,10 @@ public class ExcelReader {
     // ────────────────────────────────────────────────────────────
     // ĐỌC SHEET CÁN BỘ
     // ────────────────────────────────────────────────────────────
-    private static List<CanBo> docSheetCanBo(Sheet sheet) {
-        List<CanBo> danhSach = new ArrayList<>();
+    private static List<CanBo> docSheetCanBo(Sheet sheet, java.util.function.Consumer<String> logger) {
+        java.util.Map<String, CanBo> mapCanBo = new java.util.LinkedHashMap<>();
         boolean skipHeader = true;
+        int tongSoDongThucTe = 0;
 
         for (Row row : sheet) {
             // Bỏ qua dòng tiêu đề
@@ -104,23 +132,34 @@ public class ExcelReader {
                 String donVi    = getCellString(row, CB_COL_DONVI);
 
                 if (maGV.isEmpty() || hoTen.isEmpty()) continue;
+                tongSoDongThucTe++;
 
-                CanBo cb = new CanBo(maGV, hoTen, ngaySinh, donVi);
-                danhSach.add(cb);
+                if (mapCanBo.containsKey(maGV)) {
+                    CanBo cbCu = mapCanBo.get(maGV);
+                    if (!cbCu.getDonVi().contains(donVi)) {
+                        cbCu.setDonVi(cbCu.getDonVi() + " - " + donVi);
+                    }
+                    cbCu.setHoTen(hoTen);
+                    cbCu.setNgaySinh(ngaySinh);
+                } else {
+                    mapCanBo.put(maGV, new CanBo(maGV, hoTen, ngaySinh, donVi));
+                }
 
             } catch (Exception e) {
-                System.err.println("[Excel] Bỏ qua dòng lỗi " + row.getRowNum() + ": " + e.getMessage());
+                logErr(logger, "[Excel] Bỏ qua dòng lỗi " + row.getRowNum() + ": " + e.getMessage());
             }
         }
 
-        System.out.println("[Excel] Đọc được " + danhSach.size() + " cán bộ");
+        List<CanBo> danhSach = new ArrayList<>(mapCanBo.values());
+        log(logger, "[Excel] Quét qua " + tongSoDongThucTe + " dòng dữ liệu hợp lệ trong file.");
+        log(logger, "[Excel] Số lượng cán bộ ĐỘC LẬP (sau khi gộp trùng mã): " + danhSach.size() + " cán bộ.");
         return danhSach;
     }
 
     // ────────────────────────────────────────────────────────────
     // ĐỌC SHEET PHÒNG THI
     // ────────────────────────────────────────────────────────────
-    private static List<PhongThi> docSheetPhongThi(Sheet sheet) {
+    private static List<PhongThi> docSheetPhongThi(Sheet sheet, java.util.function.Consumer<String> logger) {
         List<PhongThi> danhSach = new ArrayList<>();
         boolean skipHeader = true;
 
@@ -140,20 +179,21 @@ public class ExcelReader {
                 danhSach.add(new PhongThi(soPhong, diaDiem));
 
             } catch (Exception e) {
-                System.err.println("[Excel] Bỏ qua dòng lỗi " + row.getRowNum() + ": " + e.getMessage());
+                logErr(logger, "[Excel] Bỏ qua dòng lỗi " + row.getRowNum() + ": " + e.getMessage());
             }
         }
 
-        System.out.println("[Excel] Đọc được " + danhSach.size() + " phòng thi");
+        log(logger, "[Excel] Đọc được " + danhSach.size() + " phòng thi");
         return danhSach;
     }
 
     // ────────────────────────────────────────────────────────────
     // LƯU CÁN BỘ VÀO MYSQL
     // ────────────────────────────────────────────────────────────
-    private static void luuCanBoVaoDB(List<CanBo> danhSach) {
+    private static void luuCanBoVaoDB(List<CanBo> danhSach, java.util.function.Consumer<String> logger) {
         String sql = "INSERT INTO can_bo (ma_gv, ho_ten, ngay_sinh, don_vi) VALUES (?, ?, ?, ?)"
-                   + " ON DUPLICATE KEY UPDATE ho_ten=VALUES(ho_ten), ngay_sinh=VALUES(ngay_sinh), don_vi=VALUES(don_vi)";
+                   + " ON DUPLICATE KEY UPDATE ho_ten=VALUES(ho_ten), ngay_sinh=VALUES(ngay_sinh), "
+                   + " don_vi = CASE WHEN LOCATE(VALUES(don_vi), don_vi) > 0 THEN don_vi ELSE CONCAT(don_vi, ' - ', VALUES(don_vi)) END";
 
         Connection conn = DatabaseConfig.getConnection();
         if (conn == null) return;
@@ -172,10 +212,10 @@ public class ExcelReader {
                 if (dem % 50 == 0) ps.executeBatch();
             }
             ps.executeBatch();  // chạy phần còn lại
-            System.out.println("[DB] Đã lưu " + dem + " cán bộ vào MySQL ✅");
+            log(logger, "[DB] Đã lưu " + dem + " cán bộ vào MySQL ✅");
 
         } catch (SQLException e) {
-            System.err.println("[DB] Lỗi lưu cán bộ: " + e.getMessage());
+            logErr(logger, "[DB] Lỗi lưu cán bộ: " + e.getMessage());
             e.printStackTrace();
         }
     }
@@ -183,7 +223,7 @@ public class ExcelReader {
     // ────────────────────────────────────────────────────────────
     // LƯU PHÒNG THI VÀO MYSQL
     // ────────────────────────────────────────────────────────────
-    private static void luuPhongThiVaoDB(List<PhongThi> danhSach) {
+    private static void luuPhongThiVaoDB(List<PhongThi> danhSach, java.util.function.Consumer<String> logger) {
         String sql = "INSERT INTO phong_thi (so_phong, dia_diem) VALUES (?, ?)"
                    + " ON DUPLICATE KEY UPDATE dia_diem=VALUES(dia_diem)";
 
@@ -199,10 +239,10 @@ public class ExcelReader {
                 dem++;
             }
             ps.executeBatch();
-            System.out.println("[DB] Đã lưu " + dem + " phòng thi vào MySQL ✅");
+            log(logger, "[DB] Đã lưu " + dem + " phòng thi vào MySQL ✅");
 
         } catch (SQLException e) {
-            System.err.println("[DB] Lỗi lưu phòng thi: " + e.getMessage());
+            logErr(logger, "[DB] Lỗi lưu phòng thi: " + e.getMessage());
             e.printStackTrace();
         }
     }
@@ -222,7 +262,7 @@ public class ExcelReader {
                 // Kiểm tra xem có phải định dạng ngày không
                 if (DateUtil.isCellDateFormatted(cell)) {
                     java.util.Date date = cell.getDateCellValue();
-                    java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("dd/MM/yyyy");
+                    java.text.SimpleDateFormat sdf = new java.text.SimpleDateFormat("yyyy-MM-dd"); // Đã đổi sang chuẩn MySQL
                     return sdf.format(date);
                 }
                 // Là số nguyên (mã GV, số phòng)

@@ -51,7 +51,7 @@ public class PhangThiServer extends WebSocketServer {
     @Override
     public void onMessage(WebSocket conn, String message) {
         System.out.println("[Server] Nhận lệnh: " + message);
-        String response = xuLyLenh(message);
+        String response = xuLyLenh(conn, message);
         conn.send(response);
     }
 
@@ -72,12 +72,12 @@ public class PhangThiServer extends WebSocketServer {
     // ────────────────────────────────────────────────────────────
     // XỬ LÝ LỆNH TỪ CLIENT
     // ────────────────────────────────────────────────────────────
-    private String xuLyLenh(String lenh) {
-        if (lenh == null || lenh.trim().isEmpty()) {
+    private String xuLyLenh(WebSocket conn, String rawMessage) {
+        if (rawMessage == null || rawMessage.trim().isEmpty()) {
             return "{\"error\":\"Lệnh rỗng\"}";
         }
 
-        lenh = lenh.trim().toUpperCase();
+        String lenh = rawMessage.trim().toUpperCase();
 
         if (lenh.equals("PING")) {
             return "PONG";
@@ -100,20 +100,63 @@ public class PhangThiServer extends WebSocketServer {
             }
         }
 
-        if (lenh.startsWith("PHANCONG ")) {
+        if (lenh.startsWith("PHANCONG ") || lenh.startsWith("PHANCONG_FORCE ")) {
+            boolean isForce = lenh.startsWith("PHANCONG_FORCE ");
             String[] parts = lenh.split(" ");
             if (parts.length == 3 || parts.length == 4) {
                 try {
                     int n = Integer.parseInt(parts[1]);
                     int m = Integer.parseInt(parts[2]);
                     int caThi = parts.length == 4 ? Integer.parseInt(parts[3]) : 1;
+                    
+                    if (!isForce) {
+                        // Check xem ca thi đã có trong database chưa
+                        boolean exists = false;
+                        try (Connection dbConn = DatabaseConfig.getConnection();
+                             PreparedStatement ps = dbConn.prepareStatement("SELECT 1 FROM phan_cong WHERE ca_thi = ? LIMIT 1")) {
+                            ps.setInt(1, caThi);
+                            try (ResultSet rs = ps.executeQuery()) {
+                                if (rs.next()) exists = true;
+                            }
+                        }
+                        
+                        if (exists) {
+                            String cmd = "PHANCONG_FORCE " + n + " " + m + " " + caThi;
+                            return "{\"status\":\"confirm\", \"message\":\"Ca thi " + caThi + " đã có dữ liệu phân công từ trước. Bạn có muốn xóa dữ liệu cũ (những cán bộ này sẽ coi như chưa từng gặp nhau trong ca này) và tiến hành random lại không?\", \"command\":\"" + cmd + "\"}";
+                        }
+                    }
+
                     String resultMsg = util.PhanCongManager.phanCongVaXuatFile(n, m, caThi);
                     return "{\"status\":\"success\", \"message\":\"" + resultMsg.replace("\"", "\\\"").replace("\n", "\\n") + "\"}";
-                } catch (NumberFormatException e) {
+                } catch (Exception e) {
                     return "{\"error\":\"Tham số n, m hoặc ca thi không hợp lệ!\"}";
                 }
             } else {
                 return "{\"error\":\"Cú pháp đúng: PHANCONG <n> <m> [caThi]\"}";
+            }
+        }
+
+        if (lenh.startsWith("IMPORT_EXCEL:")) {
+            // Trường hợp chạy chung máy: Client gửi đường dẫn tuyệt đối
+            String path = rawMessage.trim().substring(13).trim();
+            util.ExcelReader.docVaLuuExcel(path, msg -> {
+                if (conn.isOpen()) conn.send("{\"log\":\"" + msg.replace("\"", "\\\"").replace("\n", " ") + "\"}");
+            });
+            return "{\"status\":\"success\",\"message\":\"Đã hoàn tất lệnh Import Excel từ đường dẫn!\"}";
+        }
+
+        if (lenh.startsWith("IMPORT_EXCEL_B64:")) {
+            // Trường hợp chạy khác máy: Client gửi nội dung file đã mã hóa Base64
+            String b64Data = rawMessage.trim().substring(17).trim();
+            try {
+                byte[] fileData = java.util.Base64.getDecoder().decode(b64Data);
+                java.io.ByteArrayInputStream bis = new java.io.ByteArrayInputStream(fileData);
+                util.ExcelReader.docVaLuuExcel(bis, msg -> {
+                    if (conn.isOpen()) conn.send("{\"log\":\"" + msg.replace("\"", "\\\"").replace("\n", " ") + "\"}");
+                });
+                return "{\"status\":\"success\",\"message\":\"Đã hoàn tất lệnh Import Excel qua mạng!\"}";
+            } catch (Exception e) {
+                return "{\"error\":\"Lỗi giải mã file Excel: " + e.getMessage() + "\"}";
             }
         }
 

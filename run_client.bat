@@ -4,7 +4,7 @@ echo ============================================
 echo   Chay WebSocket CLIENT
 echo ============================================
 
-set "CP=out;lib\java_websocket.jar;lib\slf4j-api-2.0.9.jar;lib\slf4j-simple-2.0.9.jar"
+set "CP=out;lib\*"
 
 :: Neu truyen IP qua tham so: run_client.bat 192.168.1.100
 if "%~1"=="" (

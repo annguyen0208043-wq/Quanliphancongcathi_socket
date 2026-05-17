@@ -55,57 +55,115 @@ public class PhanCongManager {
                 return "Lỗi: Database chỉ có " + dsCanBo.size() + " cán bộ, không đủ " + m;
             }
 
-            // Shuffle cán bộ để phân công ngẫu nhiên
-            Collections.shuffle(dsCanBo);
+            // 3. Xây dựng danh sách cặp giám thị đã gặp nhau (trừ ca hiện tại ra nếu có)
+            java.util.Set<String> alreadyMet = new java.util.HashSet<>();
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT giam_thi_1, giam_thi_2 FROM phan_cong WHERE ca_thi != " + caThi)) {
+                while (rs.next()) {
+                    String g1 = rs.getString(1);
+                    String g2 = rs.getString(2);
+                    String pair = g1.compareTo(g2) < 0 ? (g1 + "-" + g2) : (g2 + "-" + g1);
+                    alreadyMet.add(pair);
+                }
+            }
 
-            // 3. Phân công giám thị (2 người / phòng)
+            // 4. Thuật toán tìm cặp ngẫu nhiên (Không đệ quy)
+            boolean success = false;
+            int MAX_TRIES = 2000;
+            List<PhanCongData> pcList = new ArrayList<>();
+            List<CanBo> dsGiamSat = new ArrayList<>();
+
+            for (int tryCount = 0; tryCount < MAX_TRIES; tryCount++) {
+                Collections.shuffle(dsCanBo);
+                boolean[] used = new boolean[m];
+                pcList.clear();
+                dsGiamSat.clear();
+
+                boolean validShuffle = true;
+                for (int i = 0; i < n; i++) {
+                    CanBo gt1 = null;
+                    int idx1 = -1;
+                    for (int j = 0; j < m; j++) {
+                        if (!used[j]) { gt1 = dsCanBo.get(j); idx1 = j; break; }
+                    }
+                    if (gt1 == null) { validShuffle = false; break; }
+                    used[idx1] = true;
+
+                    CanBo gt2 = null;
+                    int idx2 = -1;
+                    for (int j = idx1 + 1; j < m; j++) {
+                        if (!used[j]) {
+                            CanBo candidate = dsCanBo.get(j);
+                            String g1 = gt1.getMaGV();
+                            String g2 = candidate.getMaGV();
+                            String pairKey = g1.compareTo(g2) < 0 ? (g1 + "-" + g2) : (g2 + "-" + g1);
+                            
+                            if (!alreadyMet.contains(pairKey)) {
+                                gt2 = candidate;
+                                idx2 = j;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (gt2 == null) {
+                        validShuffle = false;
+                        break;
+                    }
+                    used[idx2] = true;
+
+                    PhongThi pt = dsPhong.get(i);
+                    pcList.add(new PhanCongData(pt.getSoPhong(), gt1, gt2));
+                }
+
+                if (validShuffle) {
+                    success = true;
+                    for (int j = 0; j < m; j++) {
+                        if (!used[j]) dsGiamSat.add(dsCanBo.get(j));
+                    }
+                    break;
+                }
+            }
+
+            if (!success) {
+                return "Lỗi: Không thể tìm được tổ hợp phân công không trùng lặp (Đã thử " + MAX_TRIES + " lần). Hãy thử lại hoặc tăng số lượng cán bộ!";
+            }
+
+            // 5. Lưu phân công vào Database
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM phan_cong WHERE ca_thi = ?")) {
                 ps.setInt(1, caThi);
                 ps.executeUpdate();
             }
 
             String sqlInsertPC = "INSERT INTO phan_cong (ca_thi, so_phong, giam_thi_1, giam_thi_2) VALUES (?, ?, ?, ?)";
-            List<PhanCongData> pcList = new ArrayList<>();
-
             try (PreparedStatement ps = conn.prepareStatement(sqlInsertPC)) {
-                for (int i = 0; i < n; i++) {
-                    CanBo gt1 = dsCanBo.get(i * 2);
-                    CanBo gt2 = dsCanBo.get(i * 2 + 1);
-                    PhongThi pt = dsPhong.get(i);
-
+                for (PhanCongData pc : pcList) {
                     ps.setInt(1, caThi);
-                    ps.setString(2, pt.getSoPhong());
-                    ps.setString(3, gt1.getMaGV());
-                    ps.setString(4, gt2.getMaGV());
+                    ps.setString(2, pc.soPhong);
+                    ps.setString(3, pc.gt1.getMaGV());
+                    ps.setString(4, pc.gt2.getMaGV());
                     ps.addBatch();
-
-                    pcList.add(new PhanCongData(pt.getSoPhong(), gt1, gt2));
                 }
                 ps.executeBatch();
             }
 
-            // 4. Phân công giám sát hành lang
-            List<CanBo> dsGiamSat = dsCanBo.subList(2 * n, m);
+            // 6. Phân công giám sát hành lang
             try (PreparedStatement ps = conn.prepareStatement("DELETE FROM giam_sat WHERE ca_thi = ?")) {
                 ps.setInt(1, caThi);
                 ps.executeUpdate();
             }
 
-            String sqlInsertGS = "INSERT INTO giam_sat (ca_thi, ma_gv, phong_tu, phong_den) VALUES (?, ?, ?, ?)";
             List<GiamSatData> gsList = new ArrayList<>();
-
             if (!dsGiamSat.isEmpty()) {
+                String sqlInsertGS = "INSERT INTO giam_sat (ca_thi, ma_gv, phong_tu, phong_den) VALUES (?, ?, ?, ?)";
                 int k = dsGiamSat.size();
-                int phongsPerGS = n / k;
-                int du = n % k;
-                int phongIdx = 0;
                 try (PreparedStatement ps = conn.prepareStatement(sqlInsertGS)) {
                     for (int i = 0; i < k; i++) {
-                        int numRooms = phongsPerGS + (i < du ? 1 : 0);
-                        if (numRooms == 0) break;
-
-                        String phongTu = dsPhong.get(phongIdx).getSoPhong();
-                        String phongDen = dsPhong.get(phongIdx + numRooms - 1).getSoPhong();
+                        int startRoomIdx = (i * n) / k;
+                        int endRoomIdx = ((i + 1) * n - 1) / k;
+                        
+                        String phongTu = dsPhong.get(startRoomIdx).getSoPhong();
+                        String phongDen = dsPhong.get(endRoomIdx).getSoPhong();
 
                         CanBo gs = dsGiamSat.get(i);
                         ps.setInt(1, caThi);
@@ -115,7 +173,6 @@ public class PhanCongManager {
                         ps.addBatch();
 
                         gsList.add(new GiamSatData(gs, phongTu, phongDen));
-                        phongIdx += numRooms;
                     }
                     ps.executeBatch();
                 }
